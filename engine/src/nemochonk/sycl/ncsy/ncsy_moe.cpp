@@ -98,7 +98,11 @@ void Engine::moe_early_finish(int lid, int Tn) {
     bool need_rot1[8] = {};
     // For Tn==1: AVX2 CPU miss compute hides latency behind GPU mixer+shared+Tier0/1.
     // For Tn>=2: deduplicated qc PCIe DMA into ping-pong scratch[] + GPU gemv_multi_batch is ~3x faster than CPU!
+#ifdef _WIN32
     static const int stage_pinned = std::getenv("NCSY_STAGE_PINNED") ? std::atoi(std::getenv("NCSY_STAGE_PINNED")) : 0;
+#else
+    static const int stage_pinned = std::getenv("NCSY_STAGE_PINNED") ? std::atoi(std::getenv("NCSY_STAGE_PINNED")) : 1;
+#endif
     const int cpu_cap = (Tn == 1) ? 10 : 0;
     for (int p = 0; p < ntot; ++p) {
         const int ei = slot * 512 + idx_h[p];

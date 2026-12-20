@@ -612,15 +612,23 @@ void Engine::load(const Opts& op) {
                      hc[C_S2K], hc[C_S3K], hc[C_S4K], hc[C_S5K], hc[C_S6K], hc[C_E8P], hc[C_MXFP4]);
     }
 
-    // no-sync decode: possible when every expert is in VRAM or pinned host RAM (kernels read pinned slabs over PCIe)
-    async_ok = uniform_flags && !ents.empty() && !std::getenv("NCSY_NO_ASYNC");
+    // no-sync decode: possible when every expert is in VRAM or pinned host RAM (kernels read pinned slabs over PCIe).
+    // On Linux Level Zero V2 / Xe KMD, qc.memcpy() DMA runs at ~25 GB/s vs 2-8 GB/s for direct GPU kernel USM reads
+    // over PCIe -> default to early-route + qc DMA pinned staging + AVX2 T=1 overlap on Linux (1.5x-3.8x faster!).
+#ifdef _WIN32
+    const int default_stage_pinned = 0;
+#else
+    const int default_stage_pinned = 1;
+#endif
+    const int stage_pinned = std::getenv("NCSY_STAGE_PINNED") ? std::atoi(std::getenv("NCSY_STAGE_PINNED")) : default_stage_pinned;
+    async_ok = uniform_flags && !ents.empty() && !std::getenv("NCSY_NO_ASYNC") && (!stage_pinned || std::getenv("NCSY_FORCE_ASYNC") != nullptr);
     for (size_t i = 0; async_ok && i < ents.size(); ++i) if (!exp_dev[i] && !exp_host[i]) async_ok = false;
     if (const char* cm = std::getenv("NCSY_CPU_MOE")) {
         cpu_moe_on = std::atoi(cm) != 0;
         if (cpu_moe_on) async_ok = false;  // explicit CPU MoE overlap mode
     } else {
-        // Auto: use concurrent CPU miss overlap whenever there are pageable/file experts (Ultra!),
-        // and no-sync zero-roundtrip PCIe path when 100% of experts fit in VRAM+pinned RAM (Compact!).
+        // Auto: use early-route + concurrent CPU/DMA miss overlap whenever pageable/file or Linux pinned-staging is active,
+        // and no-sync zero-roundtrip PCIe path on Windows when 100% of experts fit in VRAM+pinned RAM.
         cpu_moe_on = !async_ok;
     }
     if (async_ok) {
@@ -647,7 +655,9 @@ void Engine::load(const Opts& op) {
         q.memset(cnt_d, 0, 16).wait();
     }
     std::fprintf(stderr, "[ncsy] decode MoE: %s | CPU pool: %d threads (%s) | dynamic VRAM cache: %s\n",
-                 async_ok ? "no-sync VRAM+pinned" : (cpu_moe_on ? "early-route + concurrent CPU miss overlap" : "staged GPU copy"),
+                 async_ok ? "no-sync VRAM+pinned"
+                          : (cpu_moe_on ? (stage_pinned ? "early-route + qc DMA pinned-stage + AVX2 T=1" : "early-route + concurrent CPU miss overlap")
+                                        : "staged GPU copy"),
                  cpu_moe->nthreads, cpu_moe->use_avx2 ? "AVX2+FMA+F16C" : "scalar", dyn_cache ? "on" : "off");
 }
 
@@ -771,6 +781,10 @@ size_t Engine::pp_bind_arena(uint8_t* base, int C_in, bool bind) {
 
 bool Engine::pp_borrow_begin(int prompt_len) {
     if (pp_borrowed || !pp_arena || pp_chunk <= CH || prompt_len < 2048 || all_cb) return false;
+    // Adaptive borrow: use 2048 (1.66 GiB, ~65ms restore) for 2K..6K prompts, full 4096 (3.31 GiB, ~130ms) for >= 6K prompts!
+    const int eff_chunk = (prompt_len >= 6144) ? pp_chunk : std::min(pp_chunk, 2048);
+    if (eff_chunk <= CH) return false;
+    const size_t use_bytes = std::min(pp_arena_bytes, pp_bind_arena(nullptr, eff_chunk, false));
     complete_active_promos();
     q.wait();
     for (int r = 0; r < kPfring; ++r) pf_ring_used[r] = false;
@@ -779,7 +793,7 @@ bool Engine::pp_borrow_begin(int prompt_len) {
 
     pp_saved_exps.clear();
     const uint8_t* lo = pp_arena;
-    const uint8_t* hi = pp_arena + pp_arena_bytes;
+    const uint8_t* hi = pp_arena + use_bytes;
     for (size_t i = 0; i < exp_dev.size(); ++i) {
         if (exp_dev[i] >= lo && exp_dev[i] < hi) {
             pp_saved_exps.push_back({static_cast<int>(i), exp_dev[i]});
@@ -796,8 +810,8 @@ bool Engine::pp_borrow_begin(int prompt_len) {
         ids_d, idx_d, rows_d, pos_d, sel_d,
         rf1_d, rf2_d, emb_raw_d, tiles_d
     };
-    pp_bind_arena(pp_arena, pp_chunk, true);
-    CH = pp_chunk;
+    pp_bind_arena(pp_arena, eff_chunk, true);
+    CH = eff_chunk;
     cur = st_a;
     alt = st_b;
     pp_borrowed = true;

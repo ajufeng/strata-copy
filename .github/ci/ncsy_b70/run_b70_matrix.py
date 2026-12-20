@@ -217,19 +217,12 @@ def main() -> int:
         ], {"NCSY_PP_CHUNK": "2048"})
         all_ok &= (rc_2k == 0)
 
-        # 1c. Borrowed pp-pool CH_PP=4096 (default) at 4K & 32K + parity!
-        rc_4k, out_4k = run_cmd("Compact S8_K DMTP-5+LOOK (CH_PP=4096, 4K+32K)", [
+        # 1c. Default adaptive pp-pool (CH_PP=2048 for 4K, CH_PP=4096 for 32K) + Linux DMA pinned-stage default!
+        rc_4k, out_4k = run_cmd("Compact S8_K DMTP-5+LOOK (default, 4K+32K)", [
             binp, "--pack", compact, "--dmtp5", dmtp5, "--ctx", "131072", "--prompts", pfile, "--gen", "32",
             "--speed", "4096_32768", "--speed-decode", "128", "--speed-tokens", pfile,
         ])
-        all_ok &= (rc_4k == 0 and check_parity("Compact-S8K-PP4096", out_p, out_4k))
-
-        # 1c2. A/B test: Linux qc.memcpy() DMA staging + dynamic VRAM promotion + AVX2 T=1 overlap
-        rc_sp, out_sp = run_cmd("Compact S8_K DMTP-5+LOOK (STAGE_PINNED=1, CH_PP=2048)", [
-            binp, "--pack", compact, "--dmtp5", dmtp5, "--ctx", "131072", "--prompts", pfile, "--gen", "32",
-            "--speed", "4096", "--speed-decode", "128", "--speed-tokens", pfile,
-        ], {"NCSY_NO_ASYNC": "1", "NCSY_STAGE_PINNED": "1", "NCSY_PP_CHUNK": "2048"})
-        all_ok &= (rc_sp == 0 and check_parity("Compact-S8K-StagePin", out_p, out_sp))
+        all_ok &= (rc_4k == 0 and check_parity("Compact-S8K-Default", out_p, out_4k))
 
         # 1d. Live --serve --dmtp5 --prefix-cache 1 test
         all_ok &= test_serve_prefix_cache(binp, compact, dmtp5)
@@ -283,17 +276,11 @@ def main() -> int:
                     binp, "--pack", us4, "--ctx", "131072", "--prompts", pfile, "--gen", "32",
                     "--speed", "4096", "--speed-decode", "128", "--speed-tokens", pfile,
                 ])
-                rc_us4_s, out_us4_s = run_cmd("Ultra S4_K-Trunk DMTP-5+LOOK (CH_PP=4096, 4K+32K)", [
+                rc_us4_s, out_us4_s = run_cmd("Ultra S4_K-Trunk DMTP-5+LOOK (default, 4K+32K)", [
                     binp, "--pack", us4, "--dmtp5", dmtp5, "--ctx", "131072", "--prompts", pfile, "--gen", "32",
                     "--speed", "4096_32768", "--speed-decode", "128", "--speed-tokens", pfile,
                 ])
                 all_ok &= (rc_us4_p == 0 and rc_us4_s == 0 and check_parity("Ultra-S4K", out_us4_p, out_us4_s))
-
-                rc_us4_sp, out_us4_sp = run_cmd("Ultra S4_K-Trunk DMTP-5+LOOK (STAGE_PINNED=1, CH_PP=2048)", [
-                    binp, "--pack", us4, "--dmtp5", dmtp5, "--ctx", "131072", "--prompts", pfile, "--gen", "32",
-                    "--speed", "4096", "--speed-decode", "128", "--speed-tokens", pfile,
-                ], {"NCSY_NO_ASYNC": "1", "NCSY_STAGE_PINNED": "1", "NCSY_PP_CHUNK": "2048"})
-                all_ok &= (rc_us4_sp == 0 and check_parity("Ultra-S4K-StagePin", out_us4_p, out_us4_sp))
                 os.remove(us4)
 
         if ultra_dl and os.path.isfile(ultra):
