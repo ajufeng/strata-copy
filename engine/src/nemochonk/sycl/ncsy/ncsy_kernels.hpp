@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <cstddef>
 #include <cstdlib>
+#include <type_traits>
 
 namespace ncsy {
 
@@ -1560,24 +1561,31 @@ inline void dot_lc_batch_row_c(const uint8_t* W, int N, int K, int n, const floa
 
 template <int CNT, int R>
 inline void gemv_multi_batch_emit(sycl::sub_group sg, const BatchMultiItem& m, int N, int K, int n0, int l, const uint8_t* e8p) {
+    auto emit_code = [&](auto tag) {
+        constexpr int C = decltype(tag)::value;
+        for (int r = 0; r < R; ++r) {
+            float acc[CNT];
+            if constexpr (C == C_S8K) {
+                for (int c = 0; c < CNT; ++c) acc[c] = dot_row1<C_S8K>(m.W, N, K, n0 + r, m.x[c], l, e8p, 0, 1);
+            } else {
+                dot_lc_batch_row_c<C, CNT>(m.W, N, K, n0 + r, m.x, l, e8p, acc);
+            }
 #pragma unroll
-    for (int r = 0; r < R; ++r) {
-        float acc[CNT];
-        if (m.code == C_MXFP4) dot_lc_batch_row_c<C_MXFP4, CNT>(m.W, N, K, n0 + r, m.x, l, e8p, acc);
-        else if (m.code == C_E8P) dot_lc_batch_row_c<C_E8P, CNT>(m.W, N, K, n0 + r, m.x, l, e8p, acc);
-        else if (m.code == C_S2K) dot_lc_batch_row_c<C_S2K, CNT>(m.W, N, K, n0 + r, m.x, l, e8p, acc);
-        else if (m.code == C_S3K) dot_lc_batch_row_c<C_S3K, CNT>(m.W, N, K, n0 + r, m.x, l, e8p, acc);
-        else if (m.code == C_S4K) dot_lc_batch_row_c<C_S4K, CNT>(m.W, N, K, n0 + r, m.x, l, e8p, acc);
-        else if (m.code == C_S5K) dot_lc_batch_row_c<C_S5K, CNT>(m.W, N, K, n0 + r, m.x, l, e8p, acc);
-        else if (m.code == C_S6K) dot_lc_batch_row_c<C_S6K, CNT>(m.W, N, K, n0 + r, m.x, l, e8p, acc);
-        else {
-            for (int c = 0; c < CNT; ++c) acc[c] = dot_row1<C_S8K>(m.W, N, K, n0 + r, m.x[c], l, e8p, 0, 1);
+            for (int c = 0; c < CNT; ++c) {
+                const float s = sycl::reduce_over_group(sg, acc[c], sycl::plus<float>());
+                if (l == 0) m.y[c][n0 + r] = s;
+            }
         }
-#pragma unroll
-        for (int c = 0; c < CNT; ++c) {
-            const float s = sycl::reduce_over_group(sg, acc[c], sycl::plus<float>());
-            if (l == 0) m.y[c][n0 + r] = s;
-        }
+    };
+    switch (m.code) {
+        case C_MXFP4: emit_code(std::integral_constant<int, C_MXFP4>{}); break;
+        case C_E8P: emit_code(std::integral_constant<int, C_E8P>{}); break;
+        case C_S2K: emit_code(std::integral_constant<int, C_S2K>{}); break;
+        case C_S3K: emit_code(std::integral_constant<int, C_S3K>{}); break;
+        case C_S4K: emit_code(std::integral_constant<int, C_S4K>{}); break;
+        case C_S5K: emit_code(std::integral_constant<int, C_S5K>{}); break;
+        case C_S6K: emit_code(std::integral_constant<int, C_S6K>{}); break;
+        default: emit_code(std::integral_constant<int, C_S8K>{}); break;
     }
 }
 
