@@ -519,10 +519,98 @@ void Engine::load(const Opts& op) {
             });
             n_page = static_cast<int>(todo.size());
         }
+        // Shadow-back borrowable pp-pool tail VRAM experts in unused host RAM so CH_PP prefill has ZERO disk reads
+        // and post-prefill restore streams straight from pinned RAM via qc.memcpy()!
+        if (pp_arena && pp_arena_bytes > 0) {
+            const uint8_t* lo = pp_arena;
+            const uint8_t* hi = pp_arena + pp_arena_bytes;
+            std::vector<int> tail_exps;
+            for (size_t i = 0; i < ents.size(); ++i) {
+                if (exp_dev[i] >= lo && exp_dev[i] < hi && !exp_host[i] && !exp_page[i]) tail_exps.push_back(static_cast<int>(i));
+            }
+            const size_t pin_bud = (pinned_budget > 0.1) ? static_cast<size_t>(pinned_budget * 1073741824.0) : 0;
+            const size_t pg_bud = (page_budget > 0.1) ? static_cast<size_t>(page_budget * 1073741824.0) : 0;
+            size_t tpos = 0, sh_pin_bytes = 0, sh_pg_bytes = 0;
+            int sh_pin = 0, sh_pg = 0;
+            if (pin_bud > ram_bytes && !tail_exps.empty()) {
+                const size_t chunk_sz = 64u << 20;
+                uint8_t* cur = nullptr;
+                size_t used = 0, cap = 0;
+                std::vector<std::pair<uint8_t*, int>> todo;
+                for (; tpos < tail_exps.size(); ++tpos) {
+                    const int i = tail_exps[tpos];
+                    const size_t abb = (ents[i].body_bytes + 15) & ~static_cast<size_t>(15);
+                    if (ram_bytes + abb > pin_bud) break;
+                    if (!cur || used + abb > cap) {
+                        const size_t rem_bud = (pin_bud > ram_bytes) ? (pin_bud - ram_bytes) : 0;
+                        cap = std::max(abb, std::min(chunk_sz, rem_bud));
+                        cur = static_cast<uint8_t*>(sycl::malloc_host(cap, q));
+                        if (!cur) break;
+                        used = 0;
+                    }
+                    exp_host[i] = cur + used;
+                    used += abb;
+                    ram_bytes += abb;
+                    sh_pin_bytes += abb;
+                    todo.push_back({exp_host[i], i});
+                }
+                pool->run(static_cast<int>(todo.size()), [&](int k) {
+                    std::memcpy(todo[k].first, sec4 + ents[todo[k].second].body_off, ents[todo[k].second].body_bytes);
+                });
+                sh_pin = static_cast<int>(todo.size());
+            }
+            if (pg_bud > page_bytes && tpos < tail_exps.size()) {
+                const size_t chunk_sz = 64u << 20;
+                uint8_t* cur = nullptr;
+                size_t used = 0, cap = 0;
+                std::vector<std::pair<uint8_t*, int>> todo;
+                for (; tpos < tail_exps.size(); ++tpos) {
+                    const int i = tail_exps[tpos];
+                    const size_t abb = (ents[i].body_bytes + 15) & ~static_cast<size_t>(15);
+                    if (page_bytes + abb > pg_bud) break;
+                    if (!cur || used + abb > cap) {
+                        const size_t rem_bud = (pg_bud > page_bytes) ? (pg_bud - page_bytes) : 0;
+                        cap = std::max(abb, std::min(chunk_sz, rem_bud));
+                        cur = static_cast<uint8_t*>(std::malloc(cap + 64));
+                        if (!cur) break;
+                        page_chunks.push_back(cur);
+                        const uintptr_t al = (reinterpret_cast<uintptr_t>(cur) + 63u) & ~uintptr_t(63u);
+                        cur = reinterpret_cast<uint8_t*>(al);
+                        used = 0;
+                    }
+                    exp_page[i] = cur + used;
+                    used += abb;
+                    page_bytes += abb;
+                    sh_pg_bytes += abb;
+                    todo.push_back({exp_page[i], i});
+                }
+                pool->run(static_cast<int>(todo.size()), [&](int k) {
+                    std::memcpy(todo[k].first, sec4 + ents[todo[k].second].body_off, ents[todo[k].second].body_bytes);
+                });
+                sh_pg = static_cast<int>(todo.size());
+            }
+            if (!tail_exps.empty()) {
+                std::fprintf(stderr, "[ncsy] [pp-pool] shadow-backed %d/%zu tail experts (%.2f GiB pinned, %.2f GiB pageable)\n",
+                             sh_pin + sh_pg, tail_exps.size(), sh_pin_bytes / 1073741824.0, sh_pg_bytes / 1073741824.0);
+            }
+        }
     }
     const int n_file = static_cast<int>(ents.size()) - n_resident - n_ram - n_page;
     std::fprintf(stderr, "[ncsy] 4-tier experts: VRAM %d (%.2f GiB) | pinned RAM %d (%.2f GiB) | pageable RAM %d (%.2f GiB) | file %d | total load %.1fs\n",
                  n_resident, pool_bytes / 1073741824.0, n_ram, ram_bytes / 1073741824.0, n_page, page_bytes / 1073741824.0, n_file, now_s() - t0);
+    {
+        int vc[16] = {}, hc[16] = {};
+        for (size_t i = 0; i < ents.size(); ++i) {
+            const int c = ents[i].w1_code;
+            if (c >= 0 && c < 16) {
+                if (exp_dev[i]) ++vc[c];
+                else ++hc[c];
+            }
+        }
+        std::fprintf(stderr, "[ncsy] expert w1 codecs VRAM{s2=%d s3=%d s4=%d s5=%d s6=%d e8p=%d mx4=%d} host{s2=%d s3=%d s4=%d s5=%d s6=%d e8p=%d mx4=%d}\n",
+                     vc[C_S2K], vc[C_S3K], vc[C_S4K], vc[C_S5K], vc[C_S6K], vc[C_E8P], vc[C_MXFP4],
+                     hc[C_S2K], hc[C_S3K], hc[C_S4K], hc[C_S5K], hc[C_S6K], hc[C_E8P], hc[C_MXFP4]);
+    }
 
     // no-sync decode: possible when every expert is in VRAM or pinned host RAM (kernels read pinned slabs over PCIe)
     async_ok = uniform_flags && !ents.empty() && !std::getenv("NCSY_NO_ASYNC");
@@ -743,7 +831,8 @@ void Engine::pp_borrow_end() {
     alt = st_b;
     pp_borrowed = false;
 
-    // Restore all displaced tail VRAM experts back to their exact original addresses using 2-bank pinned staging on qc!
+    // Restore all displaced tail VRAM experts back to their exact original addresses:
+    // shadow-pinned experts DMA directly via qc.memcpy() (zero CPU copy, zero disk IO!); others use 2-bank pinned staging!
     const double tr0 = now_s();
     size_t restored_bytes = 0;
     const size_t n = pp_saved_exps.size();
@@ -751,16 +840,30 @@ void Engine::pp_borrow_end() {
     sycl::event bank_ev[2];
     bool bank_used[2] = {false, false};
     int b = 0;
-    for (size_t i0 = 0; i0 < n; i0 += static_cast<size_t>(kHalf)) {
-        const size_t cnt = std::min<size_t>(static_cast<size_t>(kHalf), n - i0);
+    std::vector<std::pair<int, uint8_t*>> non_pin;
+    for (const auto& pr : pp_saved_exps) {
+        const int ei = pr.first;
+        uint8_t* dst = pr.second;
+        if (exp_host[ei]) {
+            const size_t bb = ents[ei].body_bytes;
+            qc.memcpy(dst, exp_host[ei], bb);
+            exp_dev[ei] = dst;
+            restored_bytes += bb;
+        } else {
+            non_pin.push_back(pr);
+        }
+    }
+    const size_t nn = non_pin.size();
+    for (size_t i0 = 0; i0 < nn; i0 += static_cast<size_t>(kHalf)) {
+        const size_t cnt = std::min<size_t>(static_cast<size_t>(kHalf), nn - i0);
         if (bank_used[b]) bank_ev[b].wait();
         pool->run(static_cast<int>(cnt), [&](int k) {
-            const int ei = pp_saved_exps[i0 + static_cast<size_t>(k)].first;
+            const int ei = non_pin[i0 + static_cast<size_t>(k)].first;
             std::memcpy(pin[b * kHalf + k], expert_host_ptr(ei), ents[ei].body_bytes);
         });
         for (size_t k = 0; k < cnt; ++k) {
-            const int ei = pp_saved_exps[i0 + k].first;
-            uint8_t* dst = pp_saved_exps[i0 + k].second;
+            const int ei = non_pin[i0 + k].first;
+            uint8_t* dst = non_pin[i0 + k].second;
             const size_t bb = ents[ei].body_bytes;
             bank_ev[b] = qc.memcpy(dst, pin[b * kHalf + static_cast<int>(k)], bb);
             exp_dev[ei] = dst;
@@ -772,8 +875,8 @@ void Engine::pp_borrow_end() {
     qc.wait();
     pp_saved_exps.clear();
     if (restored_bytes > 0) {
-        std::fprintf(stderr, "[ncsy] [pp-pool] restored %zu experts (%.2f GiB) in %.0fms\n",
-                     n, restored_bytes / 1073741824.0, (now_s() - tr0) * 1000.0);
+        std::fprintf(stderr, "[ncsy] [pp-pool] restored %zu experts (%.2f GiB, %zu direct-pinned) in %.0fms\n",
+                     n, restored_bytes / 1073741824.0, n - nn, (now_s() - tr0) * 1000.0);
     }
 }
 

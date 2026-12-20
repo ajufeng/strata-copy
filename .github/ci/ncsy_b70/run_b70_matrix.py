@@ -113,7 +113,7 @@ def test_serve_prefix_cache(binp: str, pack: str, dmtp5: str) -> bool:
     print("\n==================== SERVE PREFIX-CACHE + DMTP-5 + LOOK ====================", flush=True)
     env = os.environ.copy()
     env.setdefault("ONEAPI_DEVICE_SELECTOR", "level_zero:gpu")
-    cmd = [binp, "--pack", pack, "--dmtp5", dmtp5, "--ctx", "131072", "--serve", "--prefix-cache", "1"]
+    cmd = [binp, "--model", pack, "--dmtp5", dmtp5, "--ctx", "131072", "--serve", "--prefix-cache", "1"]
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1, env=env)
     ready = False
     for line in proc.stdout:
@@ -224,6 +224,13 @@ def main() -> int:
         ])
         all_ok &= (rc_4k == 0 and check_parity("Compact-S8K-PP4096", out_p, out_4k))
 
+        # 1c2. A/B test: Linux qc.memcpy() DMA staging + dynamic VRAM promotion + AVX2 T=1 overlap
+        rc_sp, out_sp = run_cmd("Compact S8_K DMTP-5+LOOK (STAGE_PINNED=1, CH_PP=2048)", [
+            binp, "--pack", compact, "--dmtp5", dmtp5, "--ctx", "131072", "--prompts", pfile, "--gen", "32",
+            "--speed", "4096", "--speed-decode", "128", "--speed-tokens", pfile,
+        ], {"NCSY_NO_ASYNC": "1", "NCSY_STAGE_PINNED": "1", "NCSY_PP_CHUNK": "2048"})
+        all_ok &= (rc_sp == 0 and check_parity("Compact-S8K-StagePin", out_p, out_sp))
+
         # 1d. Live --serve --dmtp5 --prefix-cache 1 test
         all_ok &= test_serve_prefix_cache(binp, compact, dmtp5)
 
@@ -281,6 +288,12 @@ def main() -> int:
                     "--speed", "4096_32768", "--speed-decode", "128", "--speed-tokens", pfile,
                 ])
                 all_ok &= (rc_us4_p == 0 and rc_us4_s == 0 and check_parity("Ultra-S4K", out_us4_p, out_us4_s))
+
+                rc_us4_sp, out_us4_sp = run_cmd("Ultra S4_K-Trunk DMTP-5+LOOK (STAGE_PINNED=1, CH_PP=2048)", [
+                    binp, "--pack", us4, "--dmtp5", dmtp5, "--ctx", "131072", "--prompts", pfile, "--gen", "32",
+                    "--speed", "4096", "--speed-decode", "128", "--speed-tokens", pfile,
+                ], {"NCSY_NO_ASYNC": "1", "NCSY_STAGE_PINNED": "1", "NCSY_PP_CHUNK": "2048"})
+                all_ok &= (rc_us4_sp == 0 and check_parity("Ultra-S4K-StagePin", out_us4_p, out_us4_sp))
                 os.remove(us4)
 
         if ultra_dl and os.path.isfile(ultra):

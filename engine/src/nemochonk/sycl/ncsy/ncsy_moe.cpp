@@ -98,6 +98,7 @@ void Engine::moe_early_finish(int lid, int Tn) {
     bool need_rot1[8] = {};
     // For Tn==1: AVX2 CPU miss compute hides latency behind GPU mixer+shared+Tier0/1.
     // For Tn>=2: deduplicated qc PCIe DMA into ping-pong scratch[] + GPU gemv_multi_batch is ~3x faster than CPU!
+    static const int stage_pinned = std::getenv("NCSY_STAGE_PINNED") ? std::atoi(std::getenv("NCSY_STAGE_PINNED")) : 0;
     const int cpu_cap = (Tn == 1) ? 10 : 0;
     for (int p = 0; p < ntot; ++p) {
         const int ei = slot * 512 + idx_h[p];
@@ -105,12 +106,26 @@ void Engine::moe_early_finish(int lid, int Tn) {
             ord_gpu[ngpu++] = p;
             touch_vram_expert(ei);
             ++n_hit;
-        } else if (exp_host[ei]) {
+        } else if (exp_host[ei] && !stage_pinned) {
             // Tier 1 (Pinned RAM): read directly by GPU over PCIe (zero staging copy!)
             ord_gpu[ngpu++] = p;
             record_miss_expert(ei);
             ++n_miss;
             ++n_ram_hit;
+        } else if (exp_host[ei] && stage_pinned) {
+            // Tier 1 staged via qc.memcpy() DMA into 2-bank ping-pong scratch[] (or CPU AVX2 on Tn==1)
+            record_miss_expert(ei);
+            ++n_miss;
+            if (Tn == 1 && stage_pinned == 1 && nm_cpu < cpu_cap) {
+                cpu_p[nm_cpu++] = p;
+                const ExpertEntry& e = ents[ei];
+                if ((e.flags & 1) && e.w1_code != C_MXFP4) need_rot1[p / 10] = true;
+            } else if (Tn >= 2 && novf < kScratch) {
+                ord_ovf[novf++] = p;
+            } else {
+                ord_gpu[ngpu++] = p;
+                ++n_ram_hit;
+            }
         } else {
             // Tier 2 (Pageable RAM) / Tier 3 (Pack file)
             record_miss_expert(ei);

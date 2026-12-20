@@ -1109,6 +1109,19 @@ inline float step_lc(const uint8_t* W, int N, int K, int n, int i, const float* 
             s += static_cast<float>(static_cast<uint32_t>(m1 >> (8 * k)) & 255u) * xsign(xv[8 + k], (s1 >> k) & 1u);
         }
         return s * eff;
+    } else if constexpr (CODE == C_S2K) {
+        const uint8_t* bp = W + (static_cast<size_t>(n) * (K >> 8) + i) * 70;
+        const float eff = ld_f16(bp) * (div255(bp[2 + (l >> 2)]));
+        const uint8_t* pl = bp + 6;
+        const uint32_t L = static_cast<uint32_t>(*reinterpret_cast<const uint16_t*>(pl + 4 * l)) | (static_cast<uint32_t>(*reinterpret_cast<const uint16_t*>(pl + 4 * l + 2)) << 16);
+        float s = 0.f, sx = 0.f;
+#pragma unroll
+        for (int m = 0; m < 16; ++m) {
+            const uint32_t q = (L >> (2 * m)) & 3u;
+            s += static_cast<float>(q) * xv[m];
+            sx += xv[m];
+        }
+        return (s - 1.5f * sx) * eff;
     } else if constexpr (CODE == C_S3K) {
         const uint8_t* bp = W + (static_cast<size_t>(n) * (K >> 8) + i) * 102;
         const float eff = ld_f16(bp) * (div255(bp[2 + (l >> 2)]));
@@ -1123,6 +1136,55 @@ inline float step_lc(const uint8_t* W, int N, int K, int n, int i, const float* 
             sx += xv[m];
         }
         return (s - 3.5f * sx) * eff;
+    } else if constexpr (CODE == C_S4K) {
+        const uint8_t* bp = W + (static_cast<size_t>(n) * (K >> 8) + i) * 134;
+        const float eff = ld_f16(bp) * (div255(bp[2 + (l >> 2)]));
+        const uint8_t* pl = bp + 6 + 8 * l;
+        const uint32_t L0 = static_cast<uint32_t>(*reinterpret_cast<const uint16_t*>(pl)) | (static_cast<uint32_t>(*reinterpret_cast<const uint16_t*>(pl + 2)) << 16);
+        const uint32_t L1 = static_cast<uint32_t>(*reinterpret_cast<const uint16_t*>(pl + 4)) | (static_cast<uint32_t>(*reinterpret_cast<const uint16_t*>(pl + 6)) << 16);
+        float s = 0.f, sx = 0.f;
+#pragma unroll
+        for (int m = 0; m < 8; ++m) {
+            s += static_cast<float>((L0 >> (4 * m)) & 15u) * xv[m];
+            sx += xv[m];
+            s += static_cast<float>((L1 >> (4 * m)) & 15u) * xv[8 + m];
+            sx += xv[8 + m];
+        }
+        return (s - 7.5f * sx) * eff;
+    } else if constexpr (CODE == C_S5K) {
+        const uint8_t* bp = W + (static_cast<size_t>(n) * (K >> 8) + i) * 166;
+        const float eff = ld_f16(bp) * (div255(bp[2 + (l >> 2)]));
+        const uint8_t* pl = bp + 6;
+        const uint8_t* lo = pl + 8 * l;
+        const uint32_t L0 = static_cast<uint32_t>(*reinterpret_cast<const uint16_t*>(lo)) | (static_cast<uint32_t>(*reinterpret_cast<const uint16_t*>(lo + 2)) << 16);
+        const uint32_t L1 = static_cast<uint32_t>(*reinterpret_cast<const uint16_t*>(lo + 4)) | (static_cast<uint32_t>(*reinterpret_cast<const uint16_t*>(lo + 6)) << 16);
+        const uint32_t H = *reinterpret_cast<const uint16_t*>(pl + 128 + 2 * l);
+        float s = 0.f, sx = 0.f;
+#pragma unroll
+        for (int m = 0; m < 8; ++m) {
+            const uint32_t q0 = ((L0 >> (4 * m)) & 15u) | (((H >> m) & 1u) << 4);
+            const uint32_t q1 = ((L1 >> (4 * m)) & 15u) | (((H >> (8 + m)) & 1u) << 4);
+            s += static_cast<float>(q0) * xv[m] + static_cast<float>(q1) * xv[8 + m];
+            sx += xv[m] + xv[8 + m];
+        }
+        return (s - 15.5f * sx) * eff;
+    } else if constexpr (CODE == C_S6K) {
+        const uint8_t* bp = W + (static_cast<size_t>(n) * (K >> 8) + i) * 198;
+        const float eff = ld_f16(bp) * (div255(bp[2 + (l >> 2)]));
+        const uint8_t* pl = bp + 6;
+        const uint8_t* lo = pl + 8 * l;
+        const uint32_t L0 = static_cast<uint32_t>(*reinterpret_cast<const uint16_t*>(lo)) | (static_cast<uint32_t>(*reinterpret_cast<const uint16_t*>(lo + 2)) << 16);
+        const uint32_t L1 = static_cast<uint32_t>(*reinterpret_cast<const uint16_t*>(lo + 4)) | (static_cast<uint32_t>(*reinterpret_cast<const uint16_t*>(lo + 6)) << 16);
+        const uint32_t H = static_cast<uint32_t>(*reinterpret_cast<const uint16_t*>(pl + 128 + 4 * l)) | (static_cast<uint32_t>(*reinterpret_cast<const uint16_t*>(pl + 128 + 4 * l + 2)) << 16);
+        float s = 0.f, sx = 0.f;
+#pragma unroll
+        for (int m = 0; m < 8; ++m) {
+            const uint32_t q0 = ((L0 >> (4 * m)) & 15u) | (((H >> (2 * m)) & 3u) << 4);
+            const uint32_t q1 = ((L1 >> (4 * m)) & 15u) | (((H >> (16 + 2 * m)) & 3u) << 4);
+            s += static_cast<float>(q0) * xv[m] + static_cast<float>(q1) * xv[8 + m];
+            sx += xv[m] + xv[8 + m];
+        }
+        return (s - 31.5f * sx) * eff;
     } else {  // C_MXFP4
         const uint8_t* wr = W + static_cast<size_t>(n) * (K >> 1);
         const uint8_t* sr = W + static_cast<size_t>(N) * (K >> 1) + static_cast<size_t>(n) * (K >> 5);
@@ -1172,19 +1234,15 @@ inline void gemv_multi_lcr(sycl::queue& q, const MultiItem* it_, int nitems, int
             float acc[R];
             switch (m.code) {
                 case C_E8P: dot_lc_rows<C_E8P, R>(m.W, N, K, n0, m.x, l, e8p, acc); break;
+                case C_S2K: dot_lc_rows<C_S2K, R>(m.W, N, K, n0, m.x, l, e8p, acc); break;
                 case C_S3K: dot_lc_rows<C_S3K, R>(m.W, N, K, n0, m.x, l, e8p, acc); break;
+                case C_S4K: dot_lc_rows<C_S4K, R>(m.W, N, K, n0, m.x, l, e8p, acc); break;
+                case C_S5K: dot_lc_rows<C_S5K, R>(m.W, N, K, n0, m.x, l, e8p, acc); break;
+                case C_S6K: dot_lc_rows<C_S6K, R>(m.W, N, K, n0, m.x, l, e8p, acc); break;
                 case C_MXFP4: dot_lc_rows<C_MXFP4, R>(m.W, N, K, n0, m.x, l, e8p, acc); break;
                 default:
 #pragma unroll
-                    for (int r = 0; r < R; ++r) {
-                        switch (m.code) {
-                            case C_S2K: acc[r] = dot_row1<C_S2K>(m.W, N, K, n0 + r, m.x, l, e8p, 0, 1); break;
-                            case C_S4K: acc[r] = dot_row1<C_S4K>(m.W, N, K, n0 + r, m.x, l, e8p, 0, 1); break;
-                            case C_S5K: acc[r] = dot_row1<C_S5K>(m.W, N, K, n0 + r, m.x, l, e8p, 0, 1); break;
-                            case C_S6K: acc[r] = dot_row1<C_S6K>(m.W, N, K, n0 + r, m.x, l, e8p, 0, 1); break;
-                            default: acc[r] = dot_row1<C_S8K>(m.W, N, K, n0 + r, m.x, l, e8p, 0, 1); break;
-                        }
-                    }
+                    for (int r = 0; r < R; ++r) acc[r] = dot_row1<C_S8K>(m.W, N, K, n0 + r, m.x, l, e8p, 0, 1);
                     break;
             }
 #pragma unroll
@@ -1369,6 +1427,27 @@ inline void dot_lc_batch_row_c(const uint8_t* W, int N, int K, int n, const floa
                 acc[c] += s * eff;
             }
         }
+    } else if constexpr (CODE == C_S2K) {
+        const uint8_t* rp = W + static_cast<size_t>(n) * nsb * 70;
+        for (int i = 0; i < nsb; ++i) {
+            const int k = (i << 8) + 16 * l;
+            const uint8_t* bp = rp + static_cast<size_t>(i) * 70;
+            const float eff = ld_f16(bp) * (div255(bp[2 + (l >> 2)]));
+            const uint8_t* pl = bp + 6;
+            const uint32_t L = static_cast<uint32_t>(*reinterpret_cast<const uint16_t*>(pl + 4 * l)) | (static_cast<uint32_t>(*reinterpret_cast<const uint16_t*>(pl + 4 * l + 2)) << 16);
+            float w[16];
+#pragma unroll
+            for (int j = 0; j < 16; ++j) w[j] = static_cast<float>((L >> (2 * j)) & 3u);
+#pragma unroll
+            for (int c = 0; c < CNT; ++c) {
+                float xv[16];
+                ld_x16(xp[c] + k, xv);
+                float s = 0.f, sx = 0.f;
+#pragma unroll
+                for (int j = 0; j < 16; ++j) { s += w[j] * xv[j]; sx += xv[j]; }
+                acc[c] += (s - 1.5f * sx) * eff;
+            }
+        }
     } else if constexpr (CODE == C_S3K) {
         const uint8_t* rp = W + static_cast<size_t>(n) * nsb * 102;
         for (int i = 0; i < nsb; ++i) {
@@ -1397,6 +1476,85 @@ inline void dot_lc_batch_row_c(const uint8_t* W, int N, int K, int n, const floa
                 acc[c] += (s - 3.5f * sx) * eff;
             }
         }
+    } else if constexpr (CODE == C_S4K) {
+        const uint8_t* rp = W + static_cast<size_t>(n) * nsb * 134;
+        for (int i = 0; i < nsb; ++i) {
+            const int k = (i << 8) + 16 * l;
+            const uint8_t* bp = rp + static_cast<size_t>(i) * 134;
+            const float eff = ld_f16(bp) * (div255(bp[2 + (l >> 2)]));
+            const uint8_t* pl = bp + 6 + 8 * l;
+            const uint32_t L0 = static_cast<uint32_t>(*reinterpret_cast<const uint16_t*>(pl)) | (static_cast<uint32_t>(*reinterpret_cast<const uint16_t*>(pl + 2)) << 16);
+            const uint32_t L1 = static_cast<uint32_t>(*reinterpret_cast<const uint16_t*>(pl + 4)) | (static_cast<uint32_t>(*reinterpret_cast<const uint16_t*>(pl + 6)) << 16);
+            float w[16];
+#pragma unroll
+            for (int j = 0; j < 8; ++j) {
+                w[j] = static_cast<float>((L0 >> (4 * j)) & 15u);
+                w[8 + j] = static_cast<float>((L1 >> (4 * j)) & 15u);
+            }
+#pragma unroll
+            for (int c = 0; c < CNT; ++c) {
+                float xv[16];
+                ld_x16(xp[c] + k, xv);
+                float s = 0.f, sx = 0.f;
+#pragma unroll
+                for (int j = 0; j < 16; ++j) { s += w[j] * xv[j]; sx += xv[j]; }
+                acc[c] += (s - 7.5f * sx) * eff;
+            }
+        }
+    } else if constexpr (CODE == C_S5K) {
+        const uint8_t* rp = W + static_cast<size_t>(n) * nsb * 166;
+        for (int i = 0; i < nsb; ++i) {
+            const int k = (i << 8) + 16 * l;
+            const uint8_t* bp = rp + static_cast<size_t>(i) * 166;
+            const float eff = ld_f16(bp) * (div255(bp[2 + (l >> 2)]));
+            const uint8_t* pl = bp + 6;
+            const uint8_t* lo = pl + 8 * l;
+            const uint32_t L0 = static_cast<uint32_t>(*reinterpret_cast<const uint16_t*>(lo)) | (static_cast<uint32_t>(*reinterpret_cast<const uint16_t*>(lo + 2)) << 16);
+            const uint32_t L1 = static_cast<uint32_t>(*reinterpret_cast<const uint16_t*>(lo + 4)) | (static_cast<uint32_t>(*reinterpret_cast<const uint16_t*>(lo + 6)) << 16);
+            const uint32_t H = *reinterpret_cast<const uint16_t*>(pl + 128 + 2 * l);
+            float w[16];
+#pragma unroll
+            for (int j = 0; j < 8; ++j) {
+                w[j] = static_cast<float>(((L0 >> (4 * j)) & 15u) | (((H >> j) & 1u) << 4));
+                w[8 + j] = static_cast<float>(((L1 >> (4 * j)) & 15u) | (((H >> (8 + j)) & 1u) << 4));
+            }
+#pragma unroll
+            for (int c = 0; c < CNT; ++c) {
+                float xv[16];
+                ld_x16(xp[c] + k, xv);
+                float s = 0.f, sx = 0.f;
+#pragma unroll
+                for (int j = 0; j < 16; ++j) { s += w[j] * xv[j]; sx += xv[j]; }
+                acc[c] += (s - 15.5f * sx) * eff;
+            }
+        }
+    } else if constexpr (CODE == C_S6K) {
+        const uint8_t* rp = W + static_cast<size_t>(n) * nsb * 198;
+        for (int i = 0; i < nsb; ++i) {
+            const int k = (i << 8) + 16 * l;
+            const uint8_t* bp = rp + static_cast<size_t>(i) * 198;
+            const float eff = ld_f16(bp) * (div255(bp[2 + (l >> 2)]));
+            const uint8_t* pl = bp + 6;
+            const uint8_t* lo = pl + 8 * l;
+            const uint32_t L0 = static_cast<uint32_t>(*reinterpret_cast<const uint16_t*>(lo)) | (static_cast<uint32_t>(*reinterpret_cast<const uint16_t*>(lo + 2)) << 16);
+            const uint32_t L1 = static_cast<uint32_t>(*reinterpret_cast<const uint16_t*>(lo + 4)) | (static_cast<uint32_t>(*reinterpret_cast<const uint16_t*>(lo + 6)) << 16);
+            const uint32_t H = static_cast<uint32_t>(*reinterpret_cast<const uint16_t*>(pl + 128 + 4 * l)) | (static_cast<uint32_t>(*reinterpret_cast<const uint16_t*>(pl + 128 + 4 * l + 2)) << 16);
+            float w[16];
+#pragma unroll
+            for (int j = 0; j < 8; ++j) {
+                w[j] = static_cast<float>(((L0 >> (4 * j)) & 15u) | (((H >> (2 * j)) & 3u) << 4));
+                w[8 + j] = static_cast<float>(((L1 >> (4 * j)) & 15u) | (((H >> (16 + 2 * j)) & 3u) << 4));
+            }
+#pragma unroll
+            for (int c = 0; c < CNT; ++c) {
+                float xv[16];
+                ld_x16(xp[c] + k, xv);
+                float s = 0.f, sx = 0.f;
+#pragma unroll
+                for (int j = 0; j < 16; ++j) { s += w[j] * xv[j]; sx += xv[j]; }
+                acc[c] += (s - 31.5f * sx) * eff;
+            }
+        }
     }
 }
 
@@ -1407,17 +1565,13 @@ inline void gemv_multi_batch_emit(sycl::sub_group sg, const BatchMultiItem& m, i
         float acc[CNT];
         if (m.code == C_MXFP4) dot_lc_batch_row_c<C_MXFP4, CNT>(m.W, N, K, n0 + r, m.x, l, e8p, acc);
         else if (m.code == C_E8P) dot_lc_batch_row_c<C_E8P, CNT>(m.W, N, K, n0 + r, m.x, l, e8p, acc);
+        else if (m.code == C_S2K) dot_lc_batch_row_c<C_S2K, CNT>(m.W, N, K, n0 + r, m.x, l, e8p, acc);
         else if (m.code == C_S3K) dot_lc_batch_row_c<C_S3K, CNT>(m.W, N, K, n0 + r, m.x, l, e8p, acc);
+        else if (m.code == C_S4K) dot_lc_batch_row_c<C_S4K, CNT>(m.W, N, K, n0 + r, m.x, l, e8p, acc);
+        else if (m.code == C_S5K) dot_lc_batch_row_c<C_S5K, CNT>(m.W, N, K, n0 + r, m.x, l, e8p, acc);
+        else if (m.code == C_S6K) dot_lc_batch_row_c<C_S6K, CNT>(m.W, N, K, n0 + r, m.x, l, e8p, acc);
         else {
-            for (int c = 0; c < CNT; ++c) {
-                switch (m.code) {
-                    case C_S2K: acc[c] = dot_row1<C_S2K>(m.W, N, K, n0 + r, m.x[c], l, e8p, 0, 1); break;
-                    case C_S4K: acc[c] = dot_row1<C_S4K>(m.W, N, K, n0 + r, m.x[c], l, e8p, 0, 1); break;
-                    case C_S5K: acc[c] = dot_row1<C_S5K>(m.W, N, K, n0 + r, m.x[c], l, e8p, 0, 1); break;
-                    case C_S6K: acc[c] = dot_row1<C_S6K>(m.W, N, K, n0 + r, m.x[c], l, e8p, 0, 1); break;
-                    default: acc[c] = dot_row1<C_S8K>(m.W, N, K, n0 + r, m.x[c], l, e8p, 0, 1); break;
-                }
-            }
+            for (int c = 0; c < CNT; ++c) acc[c] = dot_row1<C_S8K>(m.W, N, K, n0 + r, m.x[c], l, e8p, 0, 1);
         }
 #pragma unroll
         for (int c = 0; c < CNT; ++c) {
